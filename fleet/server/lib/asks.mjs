@@ -14,6 +14,8 @@ import { cleanLine, log } from './utils.mjs'
 
 const ASK_WAIT_MS = 25_000
 const ASK_TTL_MS = 12 * 60 * 60 * 1000
+// An answer no session came back for is dropped after this long.
+const UNCOLLECTED_MS = 10 * 60 * 1000
 
 function boundedInput(value) {
   try {
@@ -69,7 +71,10 @@ export function pendingAsks(sessionId) {
 export function waitForAnswer(id) {
   const ask = asks.get(id)
   if (!ask) return Promise.resolve({ status: 'gone' })
-  if (ask.answer) return Promise.resolve({ status: 'answered', answer: ask.answer })
+  if (ask.answer) {
+    forgetSoon(ask)
+    return Promise.resolve({ status: 'answered', answer: ask.answer })
+  }
   return new Promise(resolve => {
     const waiters = askWaiters.get(id) || new Set()
     askWaiters.set(id, waiters)
@@ -78,14 +83,23 @@ export function waitForAnswer(id) {
     waiters.add(done)
   })
 }
-// Records the answer and hands it to the mod's long poll.
+// Once its answer has been handed over, kept a minute more for a poll that asks twice.
+function forgetSoon(ask) {
+  if (ask.isCollected) return
+  ask.isCollected = true
+  setTimeout(() => asks.delete(ask.id), 60_000)
+}
+// Records the answer and hands it to the mod's long poll. With no poll open
+// (the mod is between two, or its poll broke while the computer slept) the
+// answer is kept until the mod asks again, or its session ends.
 function settleAsk(ask, answer) {
   ask.answer = answer
-  for (const done of askWaiters.get(ask.id) || []) done({ status: 'answered', answer })
+  ask.answeredAt = Date.now()
+  const waiters = [...(askWaiters.get(ask.id) || [])]
   askWaiters.delete(ask.id)
+  for (const done of waiters) done({ status: 'answered', answer })
+  if (waiters.length) forgetSoon(ask)
   liveCache.at = 0
-  // Kept a minute, so a mod that was between polls still collects it.
-  setTimeout(() => asks.delete(ask.id), 60_000)
 }
 export async function answerAsk(body) {
   const ask = asks.get(String(body.id || ''))
@@ -138,6 +152,7 @@ export function cancelAsk(body) {
 export function sweepAsks(now = Date.now()) {
   for (const ask of asks.values()) {
     if (!live.has(ask.sessionId) || now - ask.createdAt > ASK_TTL_MS) cancelAsk({ id: ask.id })
+    if (ask.answer && (!live.has(ask.sessionId) || now - ask.answeredAt > UNCOLLECTED_MS)) asks.delete(ask.id)
   }
   void watchTerminalPrompts(cancelAsk).catch(() => undefined)
 }

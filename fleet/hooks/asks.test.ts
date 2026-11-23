@@ -6,13 +6,14 @@ const QUESTIONS = [{ question: 'Which colour?', header: 'Colour', multiSelect: f
 // page answers with, or undefined while nobody has answered there; a cancelled
 // card ends its long poll as the server does. `cancelled` settles once the card
 // is taken off, which happens after the call returns, without holding it up.
-function dashboard(on: any, answer: unknown, calls: string[], permissionMode = 'default', hidden = false, posted: any[] = []) {
+function dashboard(on: any, answer: unknown, calls: string[], permissionMode = 'default', hidden = false, posted: any[] = [], failedWaits = 0) {
   let endWait: (() => void) | undefined
   let markCancelled: () => void = () => {}
   const cancelled = new Promise<void>(resolve => { markCancelled = resolve })
   on('session.id', () => ({ value: 'abc' }))
   on('env.get', () => ({ value: '/home/test' }))
   on('fs.read', () => ({ value: 'token' }))
+  on('clock.sleep', () => ({ value: undefined }))
   on('http.fetch', async (_: unknown, event: any) => {
     const route = String(event.url).replace(/^https?:\/\/[^/]+/, '').split('?')[0] ?? ''
     calls.push(route)
@@ -28,6 +29,8 @@ function dashboard(on: any, answer: unknown, calls: string[], permissionMode = '
       return reply({ ok: true })
     }
     if (route === '/api/asks/wait') {
+      // The computer slept with the poll held open: it comes back broken.
+      if (failedWaits-- > 0) throw new Error('socket hang up')
       if (answer) return reply({ status: 'answered', answer })
       await new Promise<void>(resolve => { endWait = resolve })
       return reply({ status: 'gone' })
@@ -45,6 +48,15 @@ test('a question answered on the page closes the terminal dialog with that answe
   const answered: any = await $.tool.call({ tool: 'AskUserQuestion', questions: QUESTIONS })
   expect(answered.result.answers).toEqual({ 'Which colour?': 'Blue' })
   expect(calls.includes('/api/asks')).toBe(true)
+})
+
+test('an answer given on the page after a poll failed is still heard', async ($, on) => {
+  const calls: string[] = []
+  dashboard(on, { answers: { 'Which colour?': 'Blue' } }, calls, 'default', false, [], 2)
+  on('tool.call', { tool: 'AskUserQuestion' }, () => new Promise(() => {}))
+  const answered: any = await $.tool.call({ tool: 'AskUserQuestion', questions: QUESTIONS })
+  expect(answered.result.answers).toEqual({ 'Which colour?': 'Blue' })
+  expect(calls.filter(route => route === '/api/asks/wait').length).toBe(3)
 })
 
 test('a question answered in the terminal takes its card off the page', async ($, on) => {

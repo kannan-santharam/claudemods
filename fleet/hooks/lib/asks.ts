@@ -58,13 +58,19 @@ async function postAsk($: EngineInterface, ask: Record<string, unknown>): Promis
   return created?.id ? String(created.id) : undefined
 }
 
-// Waits for the page's answer, a long poll at a time. Undefined when the page
-// cannot be reached, the card was cancelled or the wait abandoned.
+// How long to leave a dashboard that did not answer before asking it again.
+const WAIT_RETRY_MS = 2000
+
+// Waits for the page's answer, a long poll at a time. Undefined when the card
+// was cancelled or the wait abandoned. A poll that fails (the computer slept
+// with it held open, or the dashboard was restarting) is asked again: the card
+// is still on the page, and an answer given there must not go unheard.
 async function waitForAnswer($: EngineInterface, askId: string, signal: AbortSignal): Promise<any> {
   while (!signal.aborted) {
     const result = await callServer($, `/api/asks/wait?id=${encodeURIComponent(askId)}`).catch(() => undefined)
-    if (!result || result.status === 'gone') return undefined
-    if (result.status === 'answered') return result.answer
+    if (result?.status === 'gone') return undefined
+    if (result?.status === 'answered') return result.answer
+    if (!result && !signal.aborted) await $.clock.sleep(WAIT_RETRY_MS, { signal }).catch(() => undefined)
   }
   return undefined
 }

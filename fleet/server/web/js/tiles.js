@@ -22,7 +22,7 @@ export function resetsIn(resetsAt) {
   if (hours < 24) return `resets in ${hours}h ${minutes % 60}m`
   return `resets in ${Math.floor(hours / 24)}d ${hours % 24}h · ${new Date(resetTime).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`
 }
-// The 5-hour window alone, for a session's header while the right column is put away.
+// The 5-hour window alone, for a session's header.
 export function fiveHourHtml() {
   const limit = (state.live?.rateLimits || []).find(found => found.kind === 'five_hour' && typeof found.percentUsed === 'number')
   if (!limit) return ''
