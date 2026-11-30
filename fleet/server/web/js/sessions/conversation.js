@@ -29,12 +29,31 @@ const queryOf = conversation => `sessionId=${encodeURIComponent(conversation.ses
 // One bubble: your prompt on the right, Claude's reply on the left. `key` tells
 // each reply apart, so its own scroll survives the 2-second refresh. In a
 // subagent's conversation the right-hand side is its session, named by `from`.
-// `tick` is the mark beside a message of yours that was sent from this page.
-export function messageBubble(message, key, from = 'You', tick = '') {
+// `tick` is the mark beside a message of yours that was sent from this page,
+// and `imageQuery` names the conversation its pictures are read from.
+export function messageBubble(message, key, from = 'You', tick = '', imageQuery = '') {
   const stamp = message.at ? ' · ' + timeAgo(message.at) + ' ago' : ''
-  return message.from === 'you'
-    ? `<div class="msg you" data-key="you:${escapeHtml(key)}"><div class="bubble">${from === 'You' ? `<span class="mine">${escapeHtml(message.text)}</span>` : escapeHtml(message.text)}</div><div class="stamp">${escapeHtml(from)}${stamp}${tick ? ' ' + tick : ''}</div></div>`
-    : `<div class="msg claude" data-key="claude:${escapeHtml(key)}"><span class="avatar" aria-hidden="true">C</span><div><div class="bubble md" data-reply="${escapeHtml(key)}">${markdown(message.text)}</div><div class="stamp">Claude${stamp}</div></div></div>`
+  const images = imagesHtml(message, imageQuery, message.from === 'you' && from === 'You')
+  if (message.from === 'you') {
+    const bubble = message.text ? `<div class="bubble">${from === 'You' ? `<span class="mine">${escapeHtml(message.text)}</span>` : escapeHtml(message.text)}</div>` : ''
+    return `<div class="msg you" data-key="you:${escapeHtml(key)}">${bubble}${images}<div class="stamp">${escapeHtml(from)}${stamp}${tick ? ' ' + tick : ''}</div></div>`
+  }
+  const bubble = message.text ? `<div class="bubble md" data-reply="${escapeHtml(key)}">${markdown(message.text)}</div>` : ''
+  return `<div class="msg claude" data-key="claude:${escapeHtml(key)}"><span class="avatar" aria-hidden="true">C</span><div>${bubble}${images}<div class="stamp">Claude${stamp}</div></div></div>`
+}
+
+// A message's pictures as small squares under it: the ones you pasted, or the
+// ones Claude looked at while it worked. Each opens in the viewer
+// (dialogs/image-viewer.js). Their size is fixed, so the chat does not move as
+// they load.
+function imagesHtml(message, imageQuery, isMine) {
+  if (!imageQuery || !message.images?.length) return ''
+  const label = message.from === 'you' ? 'Image you sent' : 'Image Claude looked at'
+  const thumbs = message.images.map((image, place) => {
+    const source = escapeHtml(`/api/conversation/image?${imageQuery}&offset=${image.offset}&index=${image.index}`)
+    return `<button type="button" class="thumb" data-view-image="${source}" aria-label="${label}, ${place + 1} of ${message.images.length}. Open it."><img src="${source}" alt="" width="72" height="72" loading="lazy" decoding="async"></button>`
+  })
+  return `<div class="msg-images${isMine ? ' mine' : ''}">${thumbs.join('')}</div>`
 }
 
 // The newest page, laid over what is shown: turns from its first one on are
@@ -117,7 +136,7 @@ export function conversationHtml(target, from, tickOf = () => '') {
   const top = conversation.hasMore
     ? `<div class="thread-top"><button type="button" class="btn small" data-load-earlier="${escapeHtml(key)}"${conversation.isLoading ? ' disabled' : ''}>${conversation.isLoading ? 'Loading…' : 'Earlier messages'}</button></div>`
     : '<div class="thread-top">Start of the conversation</div>'
-  return top + conversation.messages.map(message => messageBubble(message, key + ':' + message.offset, from, tickOf(message))).join('')
+  return top + conversation.messages.map(message => messageBubble(message, key + ':' + message.offset, from, tickOf(message), queryOf(conversation))).join('')
 }
 
 // The loader while it works: what Claude is doing, in its own words where it

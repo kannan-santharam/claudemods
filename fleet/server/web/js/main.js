@@ -8,6 +8,7 @@ import { remembered } from './core/storage.js'
 import { initCompactDialog } from './dialogs/compact.js'
 import { initConnection } from './dialogs/connection.js'
 import { initEndSessionDialog } from './dialogs/end-session.js'
+import { initImageViewer } from './dialogs/image-viewer.js'
 import { initNewSessionDialog } from './dialogs/new-session.js'
 import { initResumeDialog } from './dialogs/resume.js'
 import { initSwitchModelDialog } from './dialogs/switch-model.js'
@@ -33,6 +34,8 @@ import { initTooltip } from './tooltip.js'
 // added runs first.
 initTheme()
 initPrivacy()
+// Before the session listeners: while an image is open, the keys are its own.
+initImageViewer()
 initLayout()
 initSessionEvents()
 // Redraws asked for between refreshes (a page of the conversation arrived, a

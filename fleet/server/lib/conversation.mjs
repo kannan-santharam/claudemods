@@ -1,8 +1,10 @@
 // A session's conversation, read on demand straight from its transcript: the
 // person's prompts and Claude's replies, newest first, a page at a time, and a
 // sentence on what it is doing now. A subagent's reads the same way from its
-// own transcript: the task its session gave it, and its replies. Nothing is
-// kept between requests; the cursor is a byte offset into the file.
+// own transcript: the task its session gave it, and its replies. Images are
+// named by where they are in the file (a row's byte offset and their place in
+// it) and read one at a time when the page shows them. Nothing is kept between
+// requests; the cursor is a byte offset into the file.
 
 import fsp from 'node:fs/promises'
 import { toolStarts } from './state.mjs'
@@ -19,10 +21,24 @@ const REPLY_CHARS = 20000
 const PROGRESS_CHARS = 200
 const PAGE_DEFAULT = 10
 const PAGE_MAX = 50
+// A row holding a screenshot runs to a megabyte or so; one far longer is not read for its image.
+const IMAGE_ROW_BYTES = 48 * 1024 * 1024
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 function clip(text, limit) {
   return text.length > limit ? text.slice(0, limit) + '\n\n… (cut here, the rest is in the terminal)' : text
 }
+
+// The pictures a user row carries, in the order it holds them: the ones pasted
+// into a prompt, and the ones a tool handed Claude (a screenshot it read).
+function imagesOf(row) {
+  const content = Array.isArray(row.message?.content) ? row.message.content : []
+  return content
+    .flatMap(block => (block?.type === 'tool_result' && Array.isArray(block.content) ? block.content : [block]))
+    .filter(block => block?.type === 'image' && block.source?.type === 'base64' && IMAGE_TYPES.has(block.source.media_type) && typeof block.source.data === 'string')
+    .map(block => block.source)
+}
+const hasToolResult = row => Array.isArray(row.message?.content) && row.message.content.some(block => block?.type === 'tool_result')
 
 // The message a transcript line holds, or nothing: rows Claude Code adds for
 // itself, tool traffic and subagents' rows are left out. Every row of a
@@ -35,8 +51,13 @@ function messageOf(line, isSubagent) {
   if (row.isSidechain && !isSubagent) return null
   const at = row.timestamp ? Date.parse(row.timestamp) : 0
   if (row.type === 'user') {
+    // Only a picture is kept of a tool's result, and it belongs to Claude's turn: Claude looked at it.
+    const images = row.isMeta || row.isCompactSummary || !line.includes('"type":"image"') ? [] : imagesOf(row).map((_, index) => ({ index }))
+    if (hasToolResult(row)) return images.length ? { from: 'claude', text: '', at, images } : null
     const text = typedPromptOf(row)
-    return text ? { from: 'you', text, at } : null
+    // A prompt may be pictures alone; a row Claude Code wrote itself (its text is tagged) is not a prompt.
+    const isOnlyImages = !text && images.length && !row.message.content.some(block => block?.type === 'text' && String(block.text || '').trim())
+    return text || isOnlyImages ? { from: 'you', text, at, images } : null
   }
   if (row.type === 'assistant' && row.message?.model !== '<synthetic>') {
     // A subagent's final report is the message of its hand-back call.
@@ -53,13 +74,15 @@ function messageOf(line, isSubagent) {
 function turnOf(rows) {
   const ordered = rows.slice().reverse()
   const from = ordered[0].from
-  const texts = ordered.map(row => row.text)
-  const kept = from === 'claude' ? [...texts.slice(0, -1).filter(text => text.length >= PROGRESS_CHARS), texts.at(-1)] : texts
+  const texts = ordered.map(row => row.text).filter(Boolean)
+  const kept = from === 'claude' ? [...texts.slice(0, -1).filter(text => text.length >= PROGRESS_CHARS), ...texts.slice(-1)] : texts
+  const images = ordered.flatMap(row => (row.images || []).map(image => ({ offset: row.offset, index: image.index })))
   return {
     from,
     text: clip(kept.join('\n\n'), from === 'claude' ? REPLY_CHARS : PROMPT_CHARS),
     at: ordered.at(-1).at || ordered[0].at,
     offset: ordered[0].offset,
+    ...(images.length ? { images } : {}),
   }
 }
 
@@ -124,6 +147,48 @@ export async function readConversation(sessionId, before, limit, agentId) {
     return { messages, before: nextBefore, hasMore: !reachedStart && nextBefore > 0 }
   } catch {
     return empty
+  } finally {
+    await handle?.close()
+  }
+}
+
+// One picture of a conversation: the `index`th the row at byte `offset` holds,
+// as { mediaType, bytes }, or null. The offset must be the start of a line of
+// that session's (or subagent's) own transcript, and the row one of its own.
+export async function readConversationImage(sessionId, agentId, offsetText, indexText) {
+  const transcript = agentId ? subagentTranscriptOf(sessionId, agentId) : /^[\w-]{1,100}$/.test(sessionId) ? mainTranscriptOf(sessionId) : null
+  const offset = /^\d{1,15}$/.test(offsetText || '') ? Number(offsetText) : -1
+  const index = /^\d{1,3}$/.test(indexText || '') ? Number(indexText) : -1
+  if (!transcript || offset < 0 || index < 0) return null
+  let handle
+  try {
+    handle = await fsp.open(transcript.filePath, 'r')
+    const { size } = await handle.stat()
+    if (offset >= size) return null
+    if (offset > 0) {
+      const before = Buffer.alloc(1)
+      await handle.read(before, 0, 1, offset - 1)
+      if (before[0] !== 10) return null
+    }
+    const chunks = []
+    let position = offset
+    let isWhole = false
+    while (!isWhole && position < size && position - offset <= IMAGE_ROW_BYTES) {
+      const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, size - position))
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
+      if (!bytesRead) break
+      const lineEnd = chunk.subarray(0, bytesRead).indexOf(10)
+      chunks.push(chunk.subarray(0, lineEnd < 0 ? bytesRead : lineEnd))
+      isWhole = lineEnd >= 0
+      position += bytesRead
+    }
+    // A last line still being written has no newline yet, and does not parse.
+    const row = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (row.type !== 'user' || row.isMeta || row.isCompactSummary || (row.isSidechain && !transcript.isSubagent)) return null
+    const source = imagesOf(row)[index]
+    return source ? { mediaType: source.media_type, bytes: Buffer.from(source.data, 'base64') } : null
+  } catch {
+    return null
   } finally {
     await handle?.close()
   }
