@@ -308,6 +308,19 @@
     </div>
   </div>
 </div>
+<div class="overlay image-viewer" id="image-viewer" hidden>
+  <div class="viewer" role="dialog" aria-modal="true" aria-label="Image">
+    <div class="viewer-bar">
+      <span id="image-viewer-count"></span>
+      <span class="spacer"></span>
+      <button class="btn small" id="image-viewer-previous" title="Previous image (←)">←</button>
+      <button class="btn small" id="image-viewer-next" title="Next image (→)">→</button>
+      <a class="btn small" id="image-viewer-open" target="_blank" rel="noopener noreferrer" title="Open this image in its own browser tab">Full size ↗</a>
+      <button class="btn small" id="image-viewer-close" title="Close (Esc)">Close</button>
+    </div>
+    <img id="image-viewer-image" alt="">
+  </div>
+</div>
 <div class="overlay" id="lost" hidden>
   <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="lost-title" aria-describedby="lost-text">
     <div class="dialog-icon" id="lost-icon">!</div>

@@ -32,6 +32,14 @@ export function replyOf(row) {
   return content.filter(block => block?.type === 'text' && block.text).map(block => block.text).join('\n').trim()
 }
 
+// The row Claude Code writes at the end of a transcript when its run is stopped:
+// "[Request interrupted by user]", or "... for tool use".
+function isInterruption(row) {
+  const content = row.message?.content
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('') : ''
+  return /^\[Request interrupted by user[^\]]*\]$/.test(text.trim())
+}
+
 function newTranscript(filePath) {
   const relative = path.relative(PROJECTS_DIR, filePath).split(path.sep)
   // <project>/<session>.jsonl, or <project>/<session>/subagents/agent-*.jsonl
@@ -56,6 +64,7 @@ function newTranscript(filePath) {
     lastReplyAt: 0,
     lastTool: '',
     lastToolAt: 0,
+    isInterrupted: false, // a subagent's transcript ends with the row a stop writes
     firstPrompt: '',
     agentName: '',
     prompts: 0,
@@ -151,6 +160,8 @@ function ingestRow(transcript, row) {
   if (row.type === 'queue-operation' && typeof row.content === 'string' && !transcript.isSubagent) noteTaskNotifications(transcript, row.content, time)
   if (row.type === 'user' && message) {
     if (time) transcript.activeMinutes.add(Math.floor(time / 60000))
+    // A stopped subagent says so itself, as its last row; anything after means it was resumed.
+    if (transcript.isSubagent) transcript.isInterrupted = isInterruption(row)
     // A session's shells are in its own transcript, and a subagent's in its own file.
     if (!row.isSidechain || transcript.isSubagent) {
       if (row.toolUseResult?.backgroundTaskId) noteBackgroundShell(transcript, row, time)
@@ -166,6 +177,7 @@ function ingestRow(transcript, row) {
     return
   }
   if (row.type !== 'assistant' || !message) return
+  if (transcript.isSubagent) transcript.isInterrupted = false
   if (time) transcript.activeMinutes.add(Math.floor(time / 60000))
   if (!row.isSidechain && !transcript.isSubagent) {
     const reply = replyOf(row)
@@ -354,13 +366,37 @@ export function mainTranscriptOf(sessionId) {
 // own transcript gets its new lines read now rather than at the next full scan
 // (every 15 seconds, which also finds new files). It shares the full scan's
 // lock, so no line is read twice.
+// One transcript's new lines, read now rather than on the next scan, for a
+// page that is watching it (push.mjs). False when a scan holds the files: the
+// caller asks again shortly.
+export async function readTranscriptNow(transcript) {
+  if (transcriptScan.isScanning) return false
+  transcriptScan.isScanning = true
+  try {
+    const { size } = await fsp.stat(transcript.filePath)
+    if (size > transcript.offset) {
+      await readNewLines(transcript, size)
+      transcript.size = size
+      liveCache.at = 0
+    }
+  } catch (error) {
+    log('watched read failed', transcript.filePath, error.message)
+  } finally {
+    transcriptScan.isScanning = false
+  }
+  return true
+}
+
 export async function readLiveTranscripts(sessionIds) {
   if (transcriptScan.isScanning) return
   transcriptScan.isScanning = true
   try {
     let hasNewLines = false
-    for (const sessionId of sessionIds) {
-      const transcript = mainTranscriptOf(sessionId)
+    // Their subagents' too: one that is stopped or done leaves the running count at once.
+    const wanted = new Set(sessionIds)
+    const reading = sessionIds.map(mainTranscriptOf)
+    for (const transcript of transcripts.values()) if (transcript.isSubagent && wanted.has(transcript.sessionId)) reading.push(transcript)
+    for (const transcript of reading) {
       if (!transcript) continue
       try {
         const { size } = await fsp.stat(transcript.filePath)

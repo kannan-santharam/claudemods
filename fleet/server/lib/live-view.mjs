@@ -98,7 +98,9 @@ function subagentsOf(sessionId, now, withFinished = false) {
     // this process started died with the old one, as a session's do.
     let waitingShells = 0
     if (meta.finished === true && transcript.lastTool !== 'SubagentHandback') for (const shell of transcript.shells?.values() || []) if (!shell.endedAt && shell.startedAt >= since && now - shell.startedAt < DAY_MS) waitingShells++
-    const isRunning = waitingShells > 0 || (meta.finished !== true && now - stat.mtimeMs < SUBAGENT_STALE_MS)
+    // A stopped subagent is never marked finished; its own transcript ends with
+    // the interruption, so it is not counted as running while it goes stale.
+    const isRunning = waitingShells > 0 || (meta.finished !== true && !transcript.isInterrupted && now - stat.mtimeMs < SUBAGENT_STALE_MS)
     // A subagent leaves the live view as soon as it finishes.
     if (!isRunning && !withFinished) continue
     found.push({
@@ -137,6 +139,15 @@ export function liveView() {
   return liveCache.view
 }
 
+// When a limit's window resets, in milliseconds: an ISO time, or a number of
+// seconds or milliseconds; 0 when it does not say. Two sessions can report the
+// same window a moment apart.
+const SAME_WINDOW_MS = 60 * 1000
+function resetTimeOf(resetsAt) {
+  if (typeof resetsAt === 'number') return resetsAt < 1e12 ? resetsAt * 1000 : resetsAt
+  return Date.parse(resetsAt) || 0
+}
+
 function buildLiveView() {
   const now = Date.now()
   const today = dayKey(now)
@@ -154,9 +165,19 @@ function buildLiveView() {
       // Straight after a compaction the session still reports its last response's size.
       if (heartbeat.context?.tokens != null && !summary?.isContextFromCompaction) contextTokens = heartbeat.context.tokens
       if (heartbeat.context?.window) contextWindow = heartbeat.context.window
+      // Each session reports the limits as its own last response saw them, so an
+      // idle one holds an old reading. Usage only grows inside a window: the
+      // newest window wins, and in it the highest figure. A window that has
+      // already reset says nothing about now. Without a reset time there is no
+      // window to tell apart, and the newest report wins as it always did.
       for (const limit of heartbeat.rateLimits || []) {
+        if (typeof limit.percentUsed !== 'number') continue
+        const resetTime = resetTimeOf(limit.resetsAt)
+        if (resetTime && resetTime <= now) continue
         const known = rateLimits.get(limit.kind)
-        if (!known || (heartbeat.at > known.at)) rateLimits.set(limit.kind, { ...limit, at: heartbeat.at })
+        const isSameWindow = known && Math.abs(resetTime - known.resetTime) < SAME_WINDOW_MS
+        const isNewer = !known || (!resetTime && !known.resetTime ? heartbeat.at > known.at : isSameWindow ? limit.percentUsed > known.percentUsed : resetTime > known.resetTime)
+        if (isNewer) rateLimits.set(limit.kind, { ...limit, at: heartbeat.at, resetTime })
       }
     }
     const topTools = Object.entries(summary?.tools || {})
@@ -222,7 +243,7 @@ function buildLiveView() {
   return {
     generatedAt: now,
     sessions,
-    rateLimits: [...rateLimits.values()],
+    rateLimits: [...rateLimits.values()].map(({ resetTime, ...limit }) => limit),
     deliveries: deliveries.slice(-20),
   }
 }

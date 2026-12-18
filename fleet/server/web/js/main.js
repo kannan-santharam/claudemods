@@ -8,6 +8,7 @@ import { remembered } from './core/storage.js'
 import { initCompactDialog } from './dialogs/compact.js'
 import { initConnection } from './dialogs/connection.js'
 import { initEndSessionDialog } from './dialogs/end-session.js'
+import { initImageViewer } from './dialogs/image-viewer.js'
 import { initNewSessionDialog } from './dialogs/new-session.js'
 import { initResumeDialog } from './dialogs/resume.js'
 import { initSwitchModelDialog } from './dialogs/switch-model.js'
@@ -17,6 +18,7 @@ import { initReportControls } from './reports/controls.js'
 import { focusTab, loadOptions } from './sessions/actions.js'
 import { initOutbox } from './sessions/outbox.js'
 import { initConversation } from './sessions/conversation.js'
+import { initPush } from './sessions/push.js'
 import { initSessionEvents } from './sessions/events.js'
 import { initKeyboard } from './sessions/keyboard.js'
 import { initSubagents } from './sessions/subagents.js'
@@ -32,9 +34,19 @@ import { initTooltip } from './tooltip.js'
 // added runs first.
 initTheme()
 initPrivacy()
+// Before the session listeners: while an image is open, the keys are its own.
+initImageViewer()
 initLayout()
 initSessionEvents()
-initConversation(renderLive)
+// Redraws asked for between refreshes (a page of the conversation arrived, a
+// reply is being written): a native select closes when redrawn, so they wait
+// while one has focus, as the refresh itself does.
+const redrawSessions = () => {
+  const active = document.activeElement
+  if (!(active && active.tagName === 'SELECT' && $('#view-sessions').contains(active))) renderLive()
+}
+initConversation(redrawSessions)
+initPush(redrawSessions)
 initOutbox(renderLive, refreshLive)
 initSubagents(renderLive)
 initKeyboard()
